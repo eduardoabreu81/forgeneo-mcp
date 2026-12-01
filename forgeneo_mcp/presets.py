@@ -42,7 +42,6 @@ ARCH_DEFAULTS: dict[str, ArchDefaults] = {
     "zit": ArchDefaults("Euler", "Beta", 9, 1.0, shift=9.0),
     "wan": ArchDefaults("Euler", "Simple", 4, 1.0, shift=5.0, frames=16),
     "anima": ArchDefaults("ER SDE", "Beta", 32, 4.0, shift=3.0),
-    "ernie": ArchDefaults("Euler", "Simple", 8, 1.0, shift=3.0),
     "pid": ArchDefaults("LCM", "Simple", 4, 1.0, shift=-1.5),
     "krea": ArchDefaults("Euler", "Simple", 8, 1.0, shift=-1.15),
 }

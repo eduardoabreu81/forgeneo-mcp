@@ -193,7 +193,7 @@ NATURAL = Dialect(
         "CFG 1, which makes the negative prompt weak or inert - put what you want in the "
         "positive prompt instead."
     ),
-    architectures=("flux", "klein", "qwen", "zit", "krea", "lumina", "wan", "ernie", "pid"),
+    architectures=("flux", "klein", "qwen", "zit", "krea", "lumina", "wan", "pid"),
 )
 
 ALL: tuple[Dialect, ...] = (PONY, ILLUSTRIOUS, ANIMAGINE, ANIMA, SD15, SDXL_BASE, NATURAL)

@@ -159,12 +159,6 @@ CATALOGUE: dict[str, tuple[Download, ...]] = {
             "https://huggingface.co/jiangchengchengNLP/qwen3-4b-fp8-scaled/blob/main/qwen3_4b_fp8_scaled.safetensors",
         ),
     ),
-    "ernie": (
-        _hf(
-            "Ministral 3 3B", TEXT_ENCODER,
-            "https://huggingface.co/Comfy-Org/ERNIE-Image/blob/main/text_encoders/ministral-3-3b.safetensors",
-        ),
-    ),
     "wan": (
         _hf(
             "Wan 2.1 VAE", VAE,

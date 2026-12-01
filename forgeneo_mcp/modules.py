@@ -127,13 +127,6 @@ ARCH_MODULES: dict[str, ArchModules] = {
         ),
         note="Z-Image and Z-Image-Turbo share these",
     ),
-    "ernie": ArchModules(
-        requirements=(
-            ModuleRequirement(VAE, "Flux.2 VAE", ("flux2-vae", "flux2_vae", "flux", "small_decoder")),
-            ModuleRequirement(TEXT_ENCODER, "Ministral 3 3B", ("ministral-3-3b", "ministral_3_3b", "ministral")),
-        ),
-        note="shares the Flux.2 VAE cell with Flux.2-Klein 9B in the source table",
-    ),
     "wan": ArchModules(
         requirements=(
             ModuleRequirement(VAE, "Wan 2.1 VAE", ("wan_2.1_vae", "wan21_vae", "wan_vae")),
