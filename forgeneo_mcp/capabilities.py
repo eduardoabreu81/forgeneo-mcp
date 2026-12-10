@@ -125,6 +125,9 @@ def _routes(client: ForgeClient) -> dict:
         "sdapi": len(sdapi),
         "total": len(paths),
         "required_present": {route: route in paths for route in PROBED_ROUTES},
+        # Merge Studio 0.8.0+ mounts its API here; without it the merge_studio
+        # tools answer that the extension is missing or too old.
+        "merge_studio": "/merge-studio/v1/info" in paths,
         "extension_namespaces": sorted(
             {path.split("/")[1] for path in paths if path.count("/") > 1 and not path.startswith("/sdapi")}
         )[:12],

@@ -47,6 +47,7 @@ You never have to dictate steps, CFG or sampler unless you want to. Those come f
 | **Forge Neo** | running with `--api` |
 | **Python** | 3.10 or newer, on the machine running the agent |
 | **An MCP client** | Claude Code, Claude Desktop, Cursor, or anything else that speaks MCP |
+| **[Merge Studio](https://github.com/eduardoabreu81/sd-webui-merge-studio)** 0.8.0+ | optional, only for the merge tools |
 
 Only if Forge runs on a different machine: network access to it, and a file share if you want results as file paths rather than base64.
 
@@ -178,6 +179,16 @@ Other things worth asking directly:
 - *"is my flux setup complete?"* — checks the VAE and text encoders
 - *"stop"* — interrupts a running generation
 
+With the [Merge Studio](https://github.com/eduardoabreu81/sd-webui-merge-studio) extension installed, it can also merge for you:
+
+> **"merge my two portrait models with multiplier 0.3, save it as portrait-mix"**
+>
+> It checks both checkpoints, tells you what it is about to write, and starts the merge once you agree. Then it follows the job and tells you where the file was saved.
+
+- *"bake my detail LoRA into this checkpoint at 0.6"*
+- *"run my saved recipe again with multiplier 0.4"*
+- *"extract a LoRA from this finetune"* — it shows the plan before anything is written
+
 ---
 
 ## 🛠️ Tools
@@ -196,6 +207,9 @@ Your agent picks these on its own; the list is here so you know what it can do.
 | `module_download` | Where a missing module comes from — fetches only if you approve |
 | `generate` | Generate from a written prompt, txt2img or img2img |
 | `progress` | Check, interrupt or skip the running job |
+| `merge_studio` | Merge Studio: modes and options, models, inspection, AIO components, saved recipes |
+| `merge_studio_run` | Start a merge, bake, conversion, LoRA extraction, LoRA merge or repair — only once you agree |
+| `merge_studio_job` | Follow, list or stop Merge Studio jobs |
 
 ---
 
@@ -216,6 +230,9 @@ Pony, Illustrious, Animagine and stock SDXL are indistinguishable from the file 
 **Images look wrong after switching architecture**
 Ask for a module check. Forge remembers the last VAE and text encoder selected under each preset, so loading a checkpoint while another preset was active can leave the wrong ones attached. The check names what is missing and whether the right file is already installed.
 
+**The merge tools say Merge Studio's API is not available**
+They need the [Merge Studio](https://github.com/eduardoabreu81/sd-webui-merge-studio) extension, version 0.8.0 or newer, installed in Forge, and Forge restarted with `--api`. Update it from Forge's *Extensions* tab, then restart.
+
 **A download was refused for lack of space**
 Deliberate — it checks free space before starting rather than failing several gigabytes in. Free some room, or pick a lighter build such as `fp8_scaled` instead of `bf16`.
 
@@ -228,6 +245,7 @@ Deliberate — it checks free space before starting rather than failing several 
 - **Your LoRAs, searchable.** By name, tag, trigger word or description, with the weights you actually use. Nothing is added to a prompt without showing you.
 - **Honest uncertainty.** Where the evidence runs out it says so and asks. No silent guesses.
 - **Module sanity checks.** Notices when a preset has picked up the wrong VAE or text encoder, and points at the official download for anything missing.
+- **Merges on request.** With Merge Studio installed: merges, LoRA baking, conversions and LoRA extraction, run one at a time and never during a generation. Nothing is written until you agree, and an existing file is never replaced.
 
 Notes on how each answer is derived live in the source, next to the code that derives it.
 

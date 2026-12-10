@@ -22,6 +22,12 @@ class ApiResult:
     ok: bool
     data: Any = None
     error: str | None = None
+    # The HTTP status when the server answered, so a caller can tell a route
+    # that does not exist (404 "Not Found") from one that refused the request.
+    status: int | None = None
+    # FastAPI's `detail`, whole: Merge Studio puts the list of accepted
+    # fields there, which the 200-character error excerpt would cut off.
+    detail: Any = None
 
     @property
     def value(self) -> Any:
@@ -68,12 +74,23 @@ class ForgeClient:
             return ApiResult(False, error=f"cannot reach {self._config.url}{path}: {exc}")
 
         if response.status_code >= 400:
-            return ApiResult(False, error=f"HTTP {response.status_code} on {path}: {response.text[:200]}")
+            detail = None
+            try:
+                body = response.json()
+                detail = body.get("detail") if isinstance(body, dict) else None
+            except ValueError:
+                pass
+            return ApiResult(
+                False,
+                error=f"HTTP {response.status_code} on {path}: {response.text[:200]}",
+                status=response.status_code,
+                detail=detail,
+            )
 
         try:
-            return ApiResult(True, data=response.json())
+            return ApiResult(True, data=response.json(), status=response.status_code)
         except ValueError:
-            return ApiResult(False, error=f"non-JSON response from {path}")
+            return ApiResult(False, error=f"non-JSON response from {path}", status=response.status_code)
 
     # -- convenience wrappers -------------------------------------------------
 

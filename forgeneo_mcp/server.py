@@ -22,6 +22,7 @@ except ImportError:  # pragma: no cover - depends on installed SDK
     from mcp.server.fastmcp import FastMCP as _ServerClass
 
 from . import dialects, downloads, fetcher, identity, modules
+from . import merge_studio as merge_studio_api
 from .capabilities import probe
 from .client import ForgeClient
 from .config import Config
@@ -438,6 +439,68 @@ def generate(
     if applied_from_profile:
         response["defaults_applied"] = applied_from_profile
     return response
+
+
+@mcp.tool()
+def merge_studio(action: str = "info", name: str = "", kind: str = "", primary: str = "", refresh: bool = False) -> dict:
+    """Read from the Merge Studio extension: what it can do and what it would work on.
+
+    action:
+    - "info": merge modes, every option's key and label, and the fields each
+      `merge_studio_run` action accepts. Read it before building a request.
+    - "models": checkpoints, LoRAs, VAEs and modules by the names Merge Studio
+      takes (`refresh=True` rescans the folders).
+    - "inspect" + `name`: what the Inspector shows for a checkpoint, LoRA, text
+      encoder or VAE: architecture, components, merge lineage, baked LoRAs.
+      `kind` ("checkpoint", "lora", "module") narrows the search.
+    - "components" + `primary`: for an AIO (save_mode "full"), the text encoder
+      and VAE slots this checkpoint needs and which installed files fit each.
+    - "recipes", or "recipe" + `name`: saved merge recipes.
+    - "diagnose" + `name`: the Quant Format Doctor's check of a checkpoint.
+
+    Needs Merge Studio 0.8.0+ in Forge and Forge running with --api."""
+    return merge_studio_api.read(_client, action, name=name, kind=kind, primary=primary, refresh=refresh)
+
+
+@mcp.tool()
+def merge_studio_run(action: str, params: dict | None = None, confirm: bool = False) -> dict:
+    """Start a Merge Studio job: "merge", "bake", "quantize", "extract_lora",
+    "lora_merge" or "repair".
+
+    `params` holds the action's fields, as listed by merge_studio("info") --
+    for a merge, e.g. {"primary": "...", "secondary": "...", "mode":
+    "weighted_sum", "multiplier": 0.3, "output_name": "my-mix"}, or
+    {"recipe": "saved-name", "output_name": "..."} to run a saved recipe with
+    any field overridden. Options take a key or the label the page shows.
+    Unknown fields are refused, and an existing file is never replaced unless
+    params has "overwrite": true.
+
+    Every action writes a file into the operator's model folders and can take
+    minutes, so only start one they asked for. Without `confirm=True` nothing
+    starts: you get back what would be sent, and for extract_lora and
+    lora_merge the plan (what would be extracted or merged, refusals,
+    warnings). `params={"dry_run": true}` asks for that plan alone.
+
+    With confirm the job is queued and its id returned at once; follow it with
+    merge_studio_job. Jobs run one at a time and wait for any image generation
+    in progress."""
+    return merge_studio_api.run(_client, action, params, confirm=confirm)
+
+
+@mcp.tool()
+def merge_studio_job(job_id: str = "", action: str = "status", wait: int = 0) -> dict:
+    """Follow or stop Merge Studio jobs. action: "status" | "list" | "cancel".
+
+    "status" returns the job's state (queued, running, done, failed,
+    cancelled), progress from 0 to 1, the current step, and once finished the
+    result -- where the file was saved, its size, what was merged -- or the
+    error. `wait` (seconds, up to 300) keeps checking until the job finishes or
+    the time runs out; a checkpoint merge usually needs several calls.
+
+    "cancel" stops a job: a queued one never runs, a running one stops at its
+    next layer and saves nothing. A repair cannot be stopped, and neither can a
+    merge that has started writing its file."""
+    return merge_studio_api.job(_client, action, job_id=job_id, wait=wait)
 
 
 @mcp.tool()
