@@ -218,6 +218,9 @@ Your agent picks these on its own; the list is here so you know what it can do.
 **It says it cannot reach Forge**
 Confirm Forge is running with `--api` and that `http://127.0.0.1:7860/docs` lists `/sdapi/v1/` endpoints. If Forge is on another machine it also needs `--listen`, and a firewall may be in the way.
 
+**Every call stalls for many seconds when Forge is reached by name**
+Home networks often resolve a machine name (`gpu-box`, `gpu-box.local`) to an IPv6 address first, while Forge's `--listen` only answers on IPv4. A firewall that drops the IPv6 attempt makes each new connection wait for the operating system's connect timeout. The bridge checks this on its first request and sticks to the address family that answers, so it should cost about a second once. If calls still stall, point `FORGE_URL` at the IP address instead of the name.
+
 **Results come back as base64 and flood the conversation**
 `FORGE_PATH_MAP` is missing or does not match. Compare the path Forge reports — visible in any generation's info — with the path you use to reach the same folder.
 

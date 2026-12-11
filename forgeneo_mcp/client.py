@@ -9,12 +9,104 @@ as different questions.
 
 from __future__ import annotations
 
+import ipaddress
+import logging
+import socket
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, Callable
+from urllib.parse import urlsplit
 
 import httpx
 
 from .config import Config
+
+log = logging.getLogger(__name__)
+
+#: Connect budget per address while finding out which address family answers.
+#: A live Forge on the LAN accepts in milliseconds; a dead address would hang
+#: for the operating system's own connect timeout, about 21 s on Windows.
+PROBE_TIMEOUT = 1.5
+
+Resolver = Callable[..., list]
+Connector = Callable[[int, tuple, float], bool]
+
+
+def _can_connect(family: int, sockaddr: tuple, timeout: float) -> bool:
+    try:
+        with socket.socket(family, socket.SOCK_STREAM) as sock:
+            sock.settimeout(timeout)
+            sock.connect(sockaddr)
+        return True
+    except OSError:
+        return False
+
+
+def pick_local_address(
+    url: str,
+    timeout: float = PROBE_TIMEOUT,
+    resolver: Resolver = socket.getaddrinfo,
+    connector: Connector = _can_connect,
+) -> str | None:
+    """The local address to pin, or None; see `probe_local_address`."""
+    return probe_local_address(url, timeout, resolver, connector)[1]
+
+
+def probe_local_address(
+    url: str,
+    timeout: float = PROBE_TIMEOUT,
+    resolver: Resolver = socket.getaddrinfo,
+    connector: Connector = _can_connect,
+) -> tuple[bool, str | None]:
+    """Pin the address family when the first one the host resolves to is dead.
+
+    A machine reached by name on a home network (mDNS `host.local`, NetBIOS)
+    often resolves to an IPv6 link-local address first and to its IPv4 address
+    second, while Forge's `--listen` only binds IPv4 and the firewall drops the
+    IPv6 attempt instead of refusing it. Every new connection then waits for the
+    operating system's connect timeout before falling back: measured at 21 s per
+    request on Windows, against 0.1 s by IP. httpx has no Happy Eyeballs, so the
+    bridge checks once which address answers.
+
+    Returns (settled, local_address). local_address is "0.0.0.0" or "::" (it
+    restricts httpx to that family while keeping the host name, so TLS and the
+    Host header are untouched), or None to keep the default behaviour. settled
+    is False when the answer may change on a later try: the name did not
+    resolve (mDNS answers intermittently) or no address answered (Forge is
+    down, and the request should report that itself).
+    """
+    parts = urlsplit(url)
+    host = parts.hostname
+    if not host:
+        return True, None
+    try:
+        ipaddress.ip_address(host)
+        return True, None
+    except ValueError:
+        pass
+    try:
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        infos = resolver(host, port, type=socket.SOCK_STREAM)
+    except (OSError, ValueError):
+        return False, None
+
+    seen: set[tuple] = set()
+    candidates: list[tuple[int, tuple]] = []
+    for family, _type, _proto, _canon, sockaddr in infos:
+        key = (family, sockaddr[:2])
+        if family in (socket.AF_INET, socket.AF_INET6) and key not in seen:
+            seen.add(key)
+            candidates.append((family, sockaddr))
+    if len({family for family, _ in candidates}) < 2:
+        return True, None
+
+    first_family = candidates[0][0]
+    for family, sockaddr in candidates:
+        if connector(family, sockaddr, timeout):
+            if family == first_family:
+                return True, None
+            log.info("Forge at %s: %s did not answer, using %s", host, candidates[0][1][0], sockaddr[0])
+            return True, "0.0.0.0" if family == socket.AF_INET else "::"
+    return False, None
 
 
 @dataclass(frozen=True)
@@ -39,12 +131,35 @@ class ForgeClient:
 
     def __init__(self, config: Config) -> None:
         self._config = config
-        self._client = httpx.Client(
-            base_url=config.url,
-            timeout=config.timeout,
-            auth=config.auth,
+        self._client = self._build_client(None)
+        # The address family is chosen on the first request, not here: the
+        # server builds its client at import time and must start even when
+        # Forge is off. A client swapped in from outside (tests) is left alone.
+        self._own_client = self._client
+        self._family_checked = False
+
+    def _build_client(self, local_address: str | None) -> httpx.Client:
+        transport = httpx.HTTPTransport(local_address=local_address) if local_address else None
+        return httpx.Client(
+            base_url=self._config.url,
+            timeout=self._config.timeout,
+            auth=self._config.auth,
             follow_redirects=True,
+            transport=transport,
         )
+
+    def _ensure_address_family(self) -> None:
+        if self._family_checked:
+            return
+        if self._client is not self._own_client:
+            self._family_checked = True
+            return
+        # An unsettled probe (name not resolved yet, Forge not up yet) is tried
+        # again on the next request instead of locking in the default.
+        self._family_checked, local_address = probe_local_address(self._config.url)
+        if local_address:
+            self._client.close()
+            self._client = self._own_client = self._build_client(local_address)
 
     @property
     def config(self) -> Config:
@@ -61,6 +176,7 @@ class ForgeClient:
 
     def _request(self, method: str, path: str, **kwargs: Any) -> ApiResult:
         timeout = kwargs.pop("timeout", None)
+        self._ensure_address_family()
         try:
             response = self._client.request(
                 method,
