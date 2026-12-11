@@ -31,6 +31,7 @@ You never have to dictate steps, CFG or sampler unless you want to. Those come f
 - [Installation](#-installation)
 - [Configuration](#-configuration)
 - [First run](#-first-run)
+- [UI presets and architectures](#-ui-presets-and-architectures)
 - [Using it](#-using-it)
 - [Tools](#-tools)
 - [Troubleshooting](#-troubleshooting)
@@ -128,7 +129,7 @@ claude mcp add forgeneo \
   -- forgeneo-mcp
 ```
 
-`FORGE_PATH_MAP` reads as **what Forge calls it** = **what you call it**. Forge reports paths like `D:\forge-neo\output\...`; if you reach that same folder as `\\gpu-box\share\forge-neo\output\...`, that mapping lets the bridge hand you file paths instead of megabytes of base64.
+`FORGE_PATH_MAP` reads as **what Forge calls it** = **what you call it**. Forge reports paths like `D:\forge-neo\output\...`; if you reach that same folder as `\\gpu-box\share\forge-neo\output\...`, that mapping lets the bridge hand you file paths instead of megabytes of base64. On a Forge Neo with named UI presets it also lets the bridge read your presets (`presets/*.json`) — see [UI presets and architectures](#-ui-presets-and-architectures).
 
 Without it everything still works — you just get base64.
 
@@ -153,6 +154,39 @@ Three things worth a glance:
 - **`filesystem: base64`** — `FORGE_PATH_MAP` is missing or wrong. Not fatal, but results will bloat your conversation.
 - **`history: 0`** — it cannot learn from your past work. Usually the output folder is unreachable, or Forge is saving no metadata (see [Troubleshooting](#-troubleshooting)).
 - **`loras: 0`** with LoRAs installed — Forge's own LoRA list is empty; refresh it in the UI.
+
+It also lists your UI presets under `presets`: each preset with its architecture, which one is selected, and where that mapping came from.
+
+---
+
+## 🧩 UI presets and architectures
+
+Forge Neo changed what a "preset" is, and the bridge works with both versions:
+
+| | Older Forge Neo | Forge Neo with named presets |
+|---|---|---|
+| **UI Preset** | the architecture itself: `zit`, `anima` | a name: `Z-Image-Turbo`, `Anima`, or your own `Anima Fast` |
+| **Several per architecture** | no | yes |
+| **Sampling defaults** | Settings, one page per architecture | `presets/*.json`, edited in the Preset Editor |
+| **Models remembered per preset** | per-architecture settings | `forge_preset_models` |
+
+The bridge tells them apart by itself. Two words matter in what it reports:
+
+- **architecture** — the model family: which VAE and text encoders it needs, how it is prompted, its defaults
+- **preset** — Forge's UI preset, as the dropdown shows it
+
+Wherever a tool takes a `preset`, you can give either: `anima` or `Anima`, `zit` or `Z-Image-Turbo`, or the name of one of your own presets. It works on both versions; on the older one a preset name stands for its architecture.
+
+Forge's API does not say which architecture a preset name belongs to, so the bridge works it out and tells you how:
+
+1. **An extension that publishes the list** — [TagComplete Neo](https://github.com/eduardoabreu81/sd-webui-tagcomplete-neo) or [Regional Boxes](https://github.com/eduardoabreu81/sd-regional-boxes-neo), if installed. Exact, and includes your own presets.
+2. **Your preset files**, read through `FORGE_PATH_MAP`. Exact for Forge's presets and yours, and the only way to get your edited sampling values.
+3. **Forge's own preset names** and those of the model extensions, which the bridge knows.
+4. **The checkpoint**: the folder it sits in (`Anima/…`, `Z-Image/…`).
+
+Without 1 or 2, Forge's own presets still resolve; one of your own needs its name to mention the architecture, or a checkpoint in a telling folder — or just pass the architecture instead.
+
+When `models` loads a checkpoint of another architecture on the named-preset Forge, it switches to a preset of that architecture — the one selected if it fits, else the one that last used this checkpoint, else the architecture's own — and brings that preset's remembered VAE, text encoder and low-bit setting with it, as the UI does. A preset that remembers none gets none selected, also as the UI does: run a module check before generating. The checkpoint is remembered under the preset, so selecting that preset in the UI later brings it back.
 
 ---
 
@@ -202,8 +236,8 @@ Your agent picks these on its own; the list is here so you know what it can do.
 | `prompt_dialect` | How this model expects to be prompted, with its quality tags |
 | `loras` | Search your LoRAs by name, tag, trigger word or description |
 | `lora_info` | Everything about one LoRA, with a ready prompt fragment |
-| `models` | List, load or refresh checkpoints |
-| `module_check` | Whether the loaded VAE and text encoders suit the architecture |
+| `models` | List, load or refresh checkpoints; loading switches the UI preset and modules when the architecture changes |
+| `module_check` | Whether the VAE and text encoders of a preset (name or architecture) suit its architecture |
 | `module_download` | Where a missing module comes from — fetches only if you approve |
 | `generate` | Generate from a written prompt, txt2img or img2img |
 | `progress` | Check, interrupt or skip the running job |
@@ -231,7 +265,10 @@ It learns from your past images, which needs Forge to save generation parameters
 Pony, Illustrious, Animagine and stock SDXL are indistinguishable from the file — same tensors, same preset, different prompt vocabulary. Answer once; it is remembered per file and never asked again.
 
 **Images look wrong after switching architecture**
-Ask for a module check. Forge remembers the last VAE and text encoder selected under each preset, so loading a checkpoint while another preset was active can leave the wrong ones attached. The check names what is missing and whether the right file is already installed.
+Ask for a module check. Forge remembers the last VAE and text encoder selected under each preset, so loading a checkpoint while another preset was active can leave the wrong ones attached — and a preset that has never had any remembers none. The check names what is missing and whether the right file is already installed.
+
+**It cannot tell which architecture my own preset is**
+On a Forge Neo with named presets, the API does not say. Install an extension that publishes the list, or set `FORGE_PATH_MAP` so the bridge can read `presets/*.json` (see [UI presets and architectures](#-ui-presets-and-architectures)), or pass the architecture (`anima`) instead of the preset name.
 
 **The merge tools say Merge Studio's API is not available**
 They need the [Merge Studio](https://github.com/eduardoabreu81/sd-webui-merge-studio) extension, version 0.8.0 or newer, installed in Forge, and Forge restarted with `--api`. Update it from Forge's *Extensions* tab, then restart.
@@ -243,7 +280,7 @@ Deliberate — it checks free space before starting rather than failing several 
 
 ## 🎯 What it does for you
 
-- **Sampling parameters that fit the model.** Taken from your own past generations where available, and from your instance's settings otherwise — not from a table in this repo.
+- **Sampling parameters that fit the model.** Taken from your own past generations where available, and from your instance's presets otherwise — a table in this repo only fills the gaps.
 - **The right prompt vocabulary.** Quality tags where they help, none where they hurt: adding `masterpiece, best quality` to a model trained on captions dilutes the prompt rather than improving it.
 - **Your LoRAs, searchable.** By name, tag, trigger word or description, with the weights you actually use. Nothing is added to a prompt without showing you.
 - **Honest uncertainty.** Where the evidence runs out it says so and asks. No silent guesses.
@@ -256,6 +293,7 @@ Notes on how each answer is derived live in the source, next to the code that de
 
 ## 🗺️ Roadmap
 
+- **Model extensions** — the module, defaults and dialect tables cover Forge's own architectures only, not MOSS-Image, Qwen-Image 2.1 or the model extensions (FLUX 3, MiniMax H3, PAN 2, LTX Video...). The plan: each extension ships a small manifest (architecture, preset name, required files with download links, sampling defaults, prompt style) that the server reads, so a new extension works here without a change to this code.
 - **Video (Wan)** — Forge generates video through frame counts in multiples of `4n+1` and encodes with ffmpeg, but the API discards the resulting path. Collecting from disk is already how images come back, so this is mostly plumbing.
 - **EXIF metadata** — JPEG and WebP store parameters in EXIF when the `.txt` sidecar is off; that combination currently yields no history.
 - **Authentication** — `FORGE_AUTH` is implemented but has not been exercised against a live `--api-auth` instance.
