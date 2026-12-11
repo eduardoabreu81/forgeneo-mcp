@@ -12,6 +12,7 @@ from __future__ import annotations
 import os
 from dataclasses import dataclass
 
+from . import ui_presets
 from .client import ForgeClient
 from .history import HistoryIndex
 from .loras import LoraIndex
@@ -26,6 +27,8 @@ class Capabilities:
     error: str | None = None
     checkpoint: str | None = None
     preset: str | None = None
+    architecture: str | None = None
+    presets: dict | None = None
     counts: dict | None = None
     routes: dict | None = None
     filesystem: dict | None = None
@@ -40,6 +43,8 @@ class Capabilities:
             "url": self.url,
             "checkpoint": self.checkpoint,
             "preset": self.preset,
+            "architecture": self.architecture,
+            "presets": self.presets,
             "counts": self.counts,
             "routes": self.routes,
             "filesystem": self.filesystem,
@@ -65,11 +70,18 @@ def probe(client: ForgeClient, history: HistoryIndex, lora_index: LoraIndex, out
     history.build()
     lora_index.build()
 
+    # Forge's UI preset is a name on a Forge with the preset registry and the
+    # architecture itself before it; report both, and where the mapping came from.
+    ref, catalog = ui_presets.active(client, data)
+    presets = {**catalog.as_dict(), "selected": ref.as_dict()}
+
     return Capabilities(
         reachable=True,
         url=client.config.url,
         checkpoint=data.get("sd_model_checkpoint"),
         preset=data.get("forge_preset"),
+        architecture=ref.arch,
+        presets=presets,
         counts=counts,
         routes=_routes(client),
         filesystem={

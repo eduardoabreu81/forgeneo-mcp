@@ -21,7 +21,7 @@ try:  # SDK 2.x renamed FastMCP to MCPServer; both expose the same decorators
 except ImportError:  # pragma: no cover - depends on installed SDK
     from mcp.server.fastmcp import FastMCP as _ServerClass
 
-from . import dialects, downloads, fetcher, identity, modules
+from . import dialects, downloads, fetcher, identity, modules, ui_presets
 from . import merge_studio as merge_studio_api
 from .capabilities import probe
 from .client import ForgeClient
@@ -63,15 +63,18 @@ def _ensure_output_dir() -> str | None:
 
 @mcp.tool()
 def capabilities() -> dict:
-    """Report what this Forge instance offers: routes, counts, and which
-    metadata sources are available. Call this first in a session."""
+    """Report what this Forge instance offers: routes, counts, which metadata
+    sources are available, and its UI presets (`presets`: each preset name with
+    its architecture, and where that mapping came from). Call this first in a
+    session."""
     return probe(_client, _history, _loras, _ensure_output_dir()).as_dict()
 
 
 @mcp.tool()
 def model_profile() -> dict:
-    """Describe the currently loaded checkpoint: architecture preset, whether it
-    behaves as a turbo/distilled model, the sampling parameters that actually
+    """Describe the currently loaded checkpoint: the UI preset (`preset`, as Forge
+    names it) and its `architecture` (the model family, with how it was
+    determined), whether it behaves as a turbo/distilled model, the sampling parameters that actually
     worked before, the expected prompt dialect, and whether its VAE and text
     encoder modules exist. Call before writing a prompt for an unfamiliar model."""
     _ensure_output_dir()
@@ -102,7 +105,8 @@ def prompt_dialect(confirm: str = "") -> dict:
 
     data = options.value or {}
     checkpoint = data.get("sd_model_checkpoint")
-    preset = data.get("forge_preset")
+    ref, _ = ui_presets.active(_client, data)
+    preset = ref.arch
 
     if confirm:
         key = confirm.strip().lower()
@@ -122,7 +126,13 @@ def prompt_dialect(confirm: str = "") -> dict:
         }
 
     resolution = resolve_dialect(_client, _history, checkpoint, preset, _loras.all())
-    return {"ok": True, "checkpoint": checkpoint, "architecture": preset, **resolution.as_dict()}
+    return {
+        "ok": True,
+        "checkpoint": checkpoint,
+        "architecture": preset,
+        "preset": data.get("forge_preset"),
+        **resolution.as_dict(),
+    }
 
 
 @mcp.tool()
@@ -164,10 +174,12 @@ def models(action: str = "list", name: str = "", preset: str = "", query: str = 
     Loading swaps the model for the whole instance, including any human using
     the web UI at the same time, and takes several seconds — only do it when the
     operator asked for that model. When the target belongs to a different
-    architecture, its preset, VAE and text encoder are switched with it, since
+    architecture, its UI preset, VAE and text encoder are switched with it, since
     Forge would otherwise load it against whatever modules are selected now. The
     architecture is inferred from two signals and only acted on when they agree;
-    pass `preset` to state it outright."""
+    pass `preset` to state it outright, as an architecture ("anima") or a UI
+    preset name ("Anima", or one of the operator's own such as "Anima Fast") -
+    both work on every Forge Neo version."""
     action = action.lower().strip()
     if action == "refresh":
         result = _client.post("/sdapi/v1/refresh-checkpoints", {})
@@ -205,7 +217,10 @@ def module_check(preset: str = "") -> dict:
     """Check the VAE and text encoders loaded for an architecture against what
     it actually needs, and list installed files that could fill any gap.
 
-    Defaults to the active preset. Worth calling after switching architecture or
+    `preset` is an architecture ("anima") or a UI preset name ("Anima", a user's
+    "Anima Fast"); it defaults to the active preset. For the active preset the
+    modules checked are the ones loaded now; for another, the ones Forge
+    remembers for it. Worth calling after switching architecture or
     when output looks wrong for no obvious reason: Forge records the last
     selection made under a preset, so loading a checkpoint while another preset
     was active can leave the wrong modules attached. Where the reference does
@@ -216,23 +231,66 @@ def module_check(preset: str = "") -> dict:
         return {"ok": False, "error": options.error}
 
     data = options.value or {}
-    arch = (preset or data.get("forge_preset") or "").strip()
-    selected = data.get(f"forge_additional_modules_{arch}") or []
+    ref, arch, unresolved = _preset_architecture(data, preset)
+    if unresolved:
+        return unresolved
+    selected = ui_presets.modules_for(data, ref)
 
     listing = _client.modules()
     if not listing.ok:
         return {"ok": False, "error": listing.error}
 
     report = modules.audit(arch, list(selected), list(listing.value or []))
+    extra = _preset_fields(data, ref)
     if not report.get("known"):
         return {
             "ok": True,
             "architecture": arch,
+            **extra,
             "known": False,
             "detail": "no module requirements recorded for this architecture",
             "currently_selected": [str(name).replace(chr(92), "/").split("/")[-1] for name in selected],
         }
-    return {"ok": True, **report}
+    return {"ok": True, **report, **extra}
+
+
+def _preset_architecture(data: dict, preset: str) -> tuple[ui_presets.PresetRef, str, dict | None]:
+    """The preset a tool was asked about (or the selected one) and its architecture.
+
+    Returns an error payload as the third item when a registry Forge's preset
+    cannot be tied to any architecture. On an older Forge the preset is the
+    architecture, so this is the old `(preset or forge_preset).strip()`, with
+    registry-style names ("Moss-Image") translated to theirs.
+    """
+    ref, catalog = ui_presets.resolve_preset(_client, data, (preset or "").strip() or None)
+    if not catalog.registry:
+        arch = ref.arch or (preset or data.get("forge_preset") or "").strip()
+        return ref, arch, None
+    if not ref.name:
+        return ref, "", None
+    if not ref.arch:
+        if catalog.is_complete:
+            why = f"this instance has no UI preset called '{ref.name}'"
+        else:
+            why = (
+                f"cannot tell which architecture the preset '{ref.name}' belongs to. Pass the "
+                "architecture instead (e.g. 'anima'), or set FORGE_PATH_MAP so the preset files "
+                "can be read"
+            )
+        return ref, "", {
+            "ok": False,
+            "preset": ref.name,
+            "error": why,
+            "known_presets": dict(catalog.archs) or dict(ui_presets.KNOWN_PRESET_ARCHS),
+        }
+    return ref, ref.arch, None
+
+
+def _preset_fields(data: dict, ref: ui_presets.PresetRef) -> dict:
+    """The preset name and how its architecture was found, for a registry Forge."""
+    if not ui_presets.uses_registry(data):
+        return {}
+    return {"preset": ref.name, "architecture_source": ref.source}
 
 
 
@@ -241,7 +299,8 @@ def module_download(preset: str = "", label: str = "", confirm: bool = False) ->
     """Find, and optionally fetch, a VAE or text encoder the architecture needs.
 
     Called with no arguments it lists what the active preset is missing and
-    where each file comes from, downloading nothing. Downloading requires both a
+    where each file comes from, downloading nothing. `preset` picks another
+    one: an architecture ("zit") or a UI preset name ("Z-Image-Turbo"). Downloading requires both a
     `label` naming one entry and `confirm=True`, and the operator has to agree
     first: these are multi-gigabyte files written into their models folder,
     often across a network share.
@@ -254,7 +313,9 @@ def module_download(preset: str = "", label: str = "", confirm: bool = False) ->
         return {"ok": False, "error": options.error}
 
     data = options.value or {}
-    arch = (preset or data.get("forge_preset") or "").strip()
+    ref, arch, unresolved = _preset_architecture(data, preset)
+    if unresolved:
+        return unresolved
     available = downloads.for_architecture(arch)
     if not available:
         return {"ok": True, "architecture": arch, "available": [], "detail": "no catalogue entry"}
@@ -262,13 +323,15 @@ def module_download(preset: str = "", label: str = "", confirm: bool = False) ->
     root = _forge_models_root(data)
 
     if not label:
-        health = _module_health(_client, data, arch)
+        selected = ui_presets.modules_for(data, ref) if ui_presets.uses_registry(data) else None
+        health = _module_health(_client, data, arch, selected)
         gaps = []
         for problem in health.get("problems", []):
             gaps.append(problem)
         return {
             "ok": True,
             "architecture": arch,
+            **_preset_fields(data, ref),
             "current_state": "healthy" if health.get("healthy") else "incomplete",
             "problems": gaps,
             "available": [entry.as_dict() for entry in available],
@@ -331,9 +394,16 @@ def _forge_models_root(options: dict) -> str | None:
     carry their own "models/VAE" style target, so returning the models folder
     here produced models/models/VAE.
     """
-    for key, value in options.items():
-        if not key.startswith("forge_additional_modules") or not isinstance(value, list):
-            continue
+    lists = [
+        value
+        for key, value in options.items()
+        if key.startswith("forge_additional_modules") and isinstance(value, list)
+    ]
+    # A registry Forge remembers each preset's modules in one dict instead.
+    for record in (options.get(ui_presets.REGISTRY_OPTION) or {}).values():
+        if isinstance(record, dict) and isinstance(record.get("modules"), list):
+            lists.append(record["modules"])
+    for value in lists:
         for item in value:
             normalised = str(item).replace(chr(92), "/")
             marker = normalised.lower().find("/models/")

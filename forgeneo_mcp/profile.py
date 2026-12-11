@@ -11,7 +11,7 @@ import json
 import os
 from dataclasses import dataclass
 
-from . import civitai, identity, modules
+from . import civitai, identity, modules, ui_presets
 from .client import ForgeClient
 from .history import HistoryIndex
 from .presets import LINEAGE_PROMPT_STYLE, PROMPT_STYLE, defaults_for, detect_lineage
@@ -57,7 +57,9 @@ class TurboAssessment:
 def instance_defaults(options: dict, preset: str | None, mode: str = "t2i") -> dict:
     """Read the per-architecture defaults the running instance will apply.
 
-    Forge exposes these as `<preset>_<mode>_<field>` options. They beat the
+    A Forge without the preset registry exposes these as
+    `<preset>_<mode>_<field>` options. The registry Forge has no such options;
+    its values live in presets/*.json (see `ui_presets.file_defaults`). They beat the
     table copied into presets.py because they come from the instance itself,
     and because any field left out of a request falls back to the API model's
     own defaults, which know nothing about the loaded architecture — that is how
@@ -89,6 +91,8 @@ class ModelProfile:
     checkpoint: str | None
     checkpoint_tags: tuple[str, ...]
     preset: str | None
+    architecture: str | None
+    architecture_source: str
     lineage: str | None
     turbo: TurboAssessment
     sampler: str | None
@@ -113,6 +117,8 @@ class ModelProfile:
             "checkpoint": self.checkpoint,
             "checkpoint_tags": list(self.checkpoint_tags),
             "preset": self.preset,
+            "architecture": self.architecture,
+            "architecture_source": self.architecture_source,
             "lineage": self.lineage,
             "turbo": self.turbo.as_dict(),
             "recommended": {
@@ -242,24 +248,43 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
     preset = data.get("forge_preset")
     warnings: list[str] = []
 
-    modules = _check_modules(client, data, preset)
+    # What Forge calls the preset, and the architecture behind it. On a Forge
+    # without the preset registry they are the same word; with it, the preset
+    # is a name and the architecture has to be worked out.
+    ref, catalog = ui_presets.active(client, data)
+    registry = catalog.registry
+    arch = ref.arch if registry else preset
+    label = ref.label() if registry else f"'{preset}'"
+    selected = ui_presets.modules_for(data, ref) if registry else None
+
+    modules = _check_modules(client, data, arch, selected)
     missing = [m.name for m in modules if m.exists is False]
     if missing:
         warnings.append(
-            f"preset '{preset}' declares modules that do not exist: {', '.join(missing)}"
+            f"preset {label} declares modules that do not exist: {', '.join(missing)}"
         )
 
     regime = history.regime_for(checkpoint) if checkpoint else None
-    fallback = defaults_for(preset)
-    live = instance_defaults(data, preset)
+    fallback = defaults_for(arch, legacy=not registry)
+    if registry:
+        live = ui_presets.file_defaults(catalog.sampling.get(ref.name or ""))
+        live_origin = "preset file"
+    else:
+        live = instance_defaults(data, preset)
+        live_origin = "instance"
 
     # The preset is the architecture talking, and architecture is not a matter
     # of taste: sampler, scheduler and shift come from it whenever it is known.
     # History only adjusts what an accelerator actually changes - step count and
     # guidance - and may override the sampler pair only on strong evidence.
-    if not fallback and preset:
+    if registry and preset and not arch:
         warnings.append(
-            f"preset '{preset}' is not in the known architecture table; sampler and scheduler "
+            f"cannot tell which architecture the preset '{preset}' belongs to, so there is no "
+            "architecture baseline; confirm the intended model family before generating"
+        )
+    elif not fallback and preset:
+        warnings.append(
+            f"preset {label} is not in the known architecture table; sampler and scheduler "
             "cannot be validated against the architecture"
         )
     elif not preset:
@@ -299,9 +324,9 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
                 sampler = regime.sampler
                 scheduler = regime.scheduler or scheduler
         steps, cfg = regime.steps, regime.cfg
-        structural = "instance" if live.get("sampler") else "preset table"
+        structural = live_origin if live.get("sampler") else "preset table"
         source = (
-            f"{structural} defaults for '{preset}' (sampler, scheduler, shift); "
+            f"{structural} defaults for {label} (sampler, scheduler, shift); "
             f"history ({regime.samples} generations) for steps and CFG"
         )
         accelerators = regime.accelerators
@@ -329,8 +354,8 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
         cfg = _as_float(live.get("cfg"))
         if cfg is None and fallback:
             cfg = fallback.cfg
-        origin = "instance" if live else "preset table"
-        source = f"{origin} defaults for '{preset}' (no history for this checkpoint)"
+        origin = live_origin if live else "preset table"
+        source = f"{origin} defaults for {label} (no history for this checkpoint)"
         accelerators, samples = (), 0
     else:
         sampler = scheduler = steps = cfg = None
@@ -338,7 +363,7 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
         accelerators, samples = (), 0
         warnings.append("no parameter guidance available; ask the operator before generating")
 
-    health = _module_health(client, data, preset)
+    health = _module_health(client, data, arch, selected)
     for problem in health.get("problems", ()):
         warnings.append(problem)
 
@@ -365,7 +390,7 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
             "suit the architecture, but a turbo variant would want far fewer steps at CFG ~1 — "
             "ask the operator, or generate one cheap test image before committing to a batch."
         )
-    prompt_style = _prompt_style(checkpoint, preset, regime)
+    prompt_style = _prompt_style(checkpoint, arch, regime)
 
     _, checkpoint_tags = _sidecar_metadata(client, _checkpoint_file(client, checkpoint))
 
@@ -373,6 +398,8 @@ def build_profile(client: ForgeClient, history: HistoryIndex) -> ModelProfile | 
         checkpoint=checkpoint,
         checkpoint_tags=checkpoint_tags,
         preset=preset,
+        architecture=arch,
+        architecture_source=ref.source,
         lineage=detect_lineage(checkpoint or ""),
         turbo=turbo,
         sampler=sampler,
@@ -462,13 +489,26 @@ def switch_checkpoint(client: ForgeClient, name: str, preset: str | None = None)
     last had this checkpoint selected, and the folder it lives in. They are
     only acted on when they agree, because neither is reliable alone: a live
     instance was observed with a Krea checkpoint recorded under `anima`.
-    Pass `preset` to state it outright and skip the inference.
+    Pass `preset` to state it outright and skip the inference: an architecture
+    ("anima") or a UI preset name ("Anima", a user's "Anima Fast") on either
+    Forge version.
+
+    On a Forge with the preset registry the preset is a name, the models last
+    used under it come from `forge_preset_models`, and the checkpoint is
+    recorded there under the preset it now runs with, as the UI does; see
+    `_switch_with_registry`.
     """
     options = client.options()
     if not options.ok:
         return {"ok": False, "error": options.error}
 
     data = options.value or {}
+    if ui_presets.uses_registry(data):
+        return _switch_with_registry(client, data, name, preset)
+    if preset:
+        # The same words work on both Forge versions: a registry-style name
+        # stands for its architecture here.
+        preset = ui_presets.resolve(ui_presets.load_catalog(client, data), preset, data).arch or preset
     current_preset = data.get("forge_preset")
     from_registry = preset_for_checkpoint(data, name)
     from_folder = preset_from_folder(data, name)
@@ -527,8 +567,157 @@ def switch_checkpoint(client: ForgeClient, name: str, preset: str | None = None)
     }
 
 
+def _switch_with_registry(client: ForgeClient, data: dict, name: str, preset: str | None) -> dict:
+    """switch_checkpoint for a Forge whose UI presets are named entries.
 
-def _module_health(client: ForgeClient, options: dict, preset: str | None) -> dict:
+    Same two signals as before, compared as architectures: the presets whose
+    `forge_preset_models` entry last had this checkpoint, and the folder it sits
+    in. When the architecture changes, the preset changes with it - the
+    selected one if it already has that architecture, else the preset that last
+    had this checkpoint, else the architecture's own - and its remembered
+    modules and dtype are applied, as the UI does on a preset change (none
+    remembered means none selected, also as the UI does). Sampling values are
+    not touched: requests carry their own.
+    """
+    catalog = ui_presets.load_catalog(client, data)
+    current_name = data.get("forge_preset")
+    current = ui_presets.resolve(catalog, current_name, data)
+    models = data.get(ui_presets.REGISTRY_OPTION) or {}
+
+    owners = ui_presets.presets_with_checkpoint(data, name)
+    owner_refs = [ui_presets.resolve(catalog, owner, data) for owner in owners]
+    owner_archs = sorted({ref.arch for ref in owner_refs if ref.arch})
+    from_registry = owner_archs[0] if len(owner_archs) == 1 else None
+    from_folder = ui_presets.arch_from_folder(name, catalog)
+
+    notes: list[str] = []
+    target_name: str | None = None
+    target_arch: str | None = None
+    if preset:
+        stated = ui_presets.resolve(catalog, preset, data)
+        if catalog.is_complete and stated.name and stated.name not in catalog.archs:
+            return {
+                "ok": False,
+                "error": f"this instance has no UI preset called '{stated.name}'",
+                "presets": dict(catalog.archs),
+            }
+        target_name, target_arch, confidence = stated.name, stated.arch, "stated by caller"
+        if stated.arch is None:
+            notes.append(
+                f"the preset '{preset}' is not one this instance is known to have, and nothing "
+                "tells its architecture; selecting it anyway as asked"
+            )
+        elif stated.source != catalog.source:
+            notes.append(f"'{preset}' read as preset {stated.label()}: {stated.source}")
+    elif len(owner_archs) > 1:
+        confidence = "conflicting"
+        notes.append(
+            f"cannot tell which architecture this is: it was last selected under presets of "
+            f"different architectures ({', '.join(owner_archs)}). Loading it without changing "
+            f"preset, so it keeps the modules of {current.label()}. Pass the preset explicitly"
+        )
+    elif from_registry and from_folder and from_registry != from_folder:
+        confidence = "conflicting"
+        notes.append(
+            f"cannot tell which architecture this is: it sits in a '{from_folder}' folder but "
+            f"the instance last had it selected under a '{from_registry}' preset. Loading it "
+            f"without changing preset, so it keeps the modules of {current.label()}. Pass the "
+            "preset explicitly, or select it once in the UI, to switch modules with it"
+        )
+    elif from_registry and from_folder:
+        target_arch, confidence = from_registry, "registry and folder agree"
+    elif from_registry or from_folder:
+        target_arch = from_registry or from_folder
+        confidence = "single signal only"
+        notes.append(
+            f"architecture inferred from a single signal ({'preset registry' if from_registry else 'folder name'}); "
+            "pass the preset explicitly if this is wrong"
+        )
+    else:
+        confidence = "unknown"
+        notes.append(
+            f"nothing identifies this checkpoint's architecture, so the modules of "
+            f"{current.label()} stay loaded. If it belongs elsewhere, pass the preset"
+        )
+
+    if target_arch and not target_name:
+        if current.arch == target_arch:
+            target_name = current_name
+        else:
+            owner = next((ref.name for ref in owner_refs if ref.arch == target_arch), None)
+            if owner:
+                target_name = owner
+            else:
+                target_name, why = ui_presets.preset_name_for_arch(catalog, target_arch, data)
+                if target_name:
+                    notes.append(f"preset chosen for {target_arch}: {why}")
+        if not target_name:
+            notes.append(
+                f"no UI preset with the architecture '{target_arch}' is known here, so the preset "
+                f"stays {current.label()} with its modules. Pass a preset name to switch"
+            )
+
+    payload: dict[str, object] = {"sd_model_checkpoint": name}
+    effective = current_name
+    if target_name and target_name != current_name:
+        record = models.get(target_name) if isinstance(models.get(target_name), dict) else {}
+        payload["forge_preset"] = target_name
+        payload["forge_additional_modules"] = list(record.get("modules") or [])
+        payload["forge_unet_storage_dtype"] = record.get("dtype") or "Automatic"
+        effective = target_name
+        target_label = ui_presets.PresetRef(target_name, target_arch, "").label()
+        if record.get("modules"):
+            notes.append(
+                f"preset changed from {current.label()} to {target_label}; the VAE and text "
+                "encoder last used under it were selected with it"
+            )
+        else:
+            notes.append(
+                f"preset changed from {current.label()} to {target_label}, which remembers no VAE "
+                "or text encoder, so none is selected (as the UI does). Run module_check before "
+                "generating"
+            )
+
+    # Remember the checkpoint under the preset it now runs with, as the UI's
+    # checkpoint dropdown does, so selecting that preset later brings it back.
+    if effective:
+        entry = dict(models.get(effective) or {}) if isinstance(models.get(effective), dict) else {}
+        if entry.get("checkpoint") != name:
+            entry["checkpoint"] = name
+            updated = {key: (dict(value) if isinstance(value, dict) else value) for key, value in models.items()}
+            updated[effective] = entry
+            payload[ui_presets.REGISTRY_OPTION] = updated
+
+    result = client.set_options(payload)
+    if not result.ok:
+        return {"ok": False, "error": result.error, "attempted": payload}
+
+    effective_ref = ui_presets.resolve(catalog, effective, data) if effective else current
+    return {
+        "ok": True,
+        "loaded": name,
+        "preset": effective,
+        "architecture": effective_ref.arch,
+        "architecture_confidence": confidence,
+        "signals": {
+            "preset_registry": from_registry,
+            "presets_with_this_checkpoint": owners,
+            "folder": from_folder,
+        },
+        "applied": {
+            key: value
+            for key, value in payload.items()
+            if key not in ("sd_model_checkpoint", ui_presets.REGISTRY_OPTION)
+        },
+        "remembered_under": effective if ui_presets.REGISTRY_OPTION in payload else None,
+        "notes": notes,
+        "warning": "instance-wide change; anyone using the web UI sees it too",
+    }
+
+
+
+
+def _module_health(client: ForgeClient, options: dict, preset: str | None, selected: list | None = None) -> dict:
     """A quiet check of the preset's modules against the architecture reference.
 
     The preset is what Forge will actually load, so it is the operating truth
@@ -536,6 +725,10 @@ def _module_health(client: ForgeClient, options: dict, preset: str | None) -> di
     has drifted — Forge records the last selection made under a preset, so
     loading a checkpoint while another preset was active leaves that preset's
     modules behind. Silent unless something looks off.
+
+    `preset` is the architecture. `selected` is the list of modules to check;
+    when omitted it is read from the per-architecture option of a Forge without
+    the preset registry (`ui_presets.modules_for` covers both).
     """
     if not preset:
         return {"checked": False}
@@ -544,7 +737,8 @@ def _module_health(client: ForgeClient, options: dict, preset: str | None) -> di
     if not listing.ok:
         return {"checked": False, "error": listing.error}
 
-    selected = options.get(f"forge_additional_modules_{preset}") or []
+    if selected is None:
+        selected = options.get(f"forge_additional_modules_{preset}") or []
     report = modules.audit(preset, list(selected), list(listing.value or []))
     if not report.get("known"):
         return {"checked": False, "reason": "no reference for this architecture"}
@@ -603,9 +797,14 @@ def _as_float(value) -> float | None:
         return None
 
 
-def _check_modules(client: ForgeClient, options: dict, preset: str | None) -> tuple[ModuleCheck, ...]:
-    key = f"forge_additional_modules_{preset}" if preset else "forge_additional_modules"
-    declared = options.get(key) or options.get("forge_additional_modules") or []
+def _check_modules(
+    client: ForgeClient, options: dict, preset: str | None, selected: list | None = None
+) -> tuple[ModuleCheck, ...]:
+    if selected is not None:
+        declared = selected
+    else:
+        key = f"forge_additional_modules_{preset}" if preset else "forge_additional_modules"
+        declared = options.get(key) or options.get("forge_additional_modules") or []
     checks: list[ModuleCheck] = []
     for remote in declared:
         local = client.config.localise(str(remote))

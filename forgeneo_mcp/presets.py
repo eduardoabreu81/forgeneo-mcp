@@ -1,4 +1,9 @@
-"""Architecture defaults mirrored from Forge Neo's modules_forge/presets.py.
+"""Architecture defaults mirrored from Forge Neo's own presets.
+
+Two copies, because Forge changed them along with its preset system: the named
+presets of presets/builtin.json (ARCH_DEFAULTS), and the per-architecture
+tables of modules_forge/presets.py that came before (LEGACY_ARCH_DEFAULTS).
+Both cover Forge's own architectures only.
 
 These are a *fallback*. Measured history always wins: on the development
 instance the anima preset declares 32 steps at CFG 4.0, while the operator's
@@ -32,7 +37,27 @@ class ArchDefaults:
         return self.frames > 1
 
 
+# presets/builtin.json, Forge Neo with the preset registry. `shift` is what goes
+# into distilled_cfg_scale where the preset shows that slider: Flux's distilled
+# CFG, everyone else's Shift.
 ARCH_DEFAULTS: dict[str, ArchDefaults] = {
+    "sd": ArchDefaults("Euler a", "Automatic", 32, 6.0),
+    "xl": ArchDefaults("Euler a", "Automatic", 24, 5.0),
+    "flux": ArchDefaults("Euler", "Beta", 20, 1.0, shift=3.0),
+    "klein": ArchDefaults("Euler", "Beta", 4, 1.0, shift=3.0),
+    "qwen": ArchDefaults("LCM", "Normal", 8, 1.0, shift=3.0),
+    "lumina": ArchDefaults("Res Multistep", "Simple", 32, 4.0, shift=6.0),
+    "zit": ArchDefaults("Euler", "Beta", 9, 1.0, shift=9.0),
+    "wan": ArchDefaults("Euler", "Simple", 4, 1.0, shift=5.0, frames=16),
+    "anima": ArchDefaults("ER SDE", "Beta", 32, 4.0, shift=3.0),
+    "pid": ArchDefaults("LCM", "Simple", 4, 1.0, shift=1.5),
+    "krea": ArchDefaults("Euler", "Beta", 8, 1.0, shift=1.15),
+}
+
+# modules_forge/presets.py before the registry, kept as this bridge always had
+# it (a negative shift marks a slider the UI hides). That Forge serves these
+# values as `{arch}_t2i_*` options anyway, so the table only fills gaps there.
+LEGACY_ARCH_DEFAULTS: dict[str, ArchDefaults] = {
     "sd": ArchDefaults("Euler a", "Automatic", 32, 6.0),
     "xl": ArchDefaults("Euler a", "Automatic", 24, 4.5, shift=-9.0),
     "flux": ArchDefaults("Euler", "Beta", 20, 1.0),
@@ -71,10 +96,12 @@ LINEAGE_PROMPT_STYLE: dict[str, str] = {
 }
 
 
-def defaults_for(arch: str | None) -> ArchDefaults | None:
+def defaults_for(arch: str | None, legacy: bool = False) -> ArchDefaults | None:
+    """An architecture's defaults; `legacy` for a Forge without the preset registry."""
     if not arch:
         return None
-    return ARCH_DEFAULTS.get(arch.lower())
+    table = LEGACY_ARCH_DEFAULTS if legacy else ARCH_DEFAULTS
+    return table.get(arch.lower())
 
 
 def detect_lineage(name: str) -> str | None:

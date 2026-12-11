@@ -1,0 +1,28 @@
+{
+ "outdir_samples": "",
+ "outdir_txt2img_samples": "output\\txt2img-images",
+ "sd_model_checkpoint": "Fibo2\\fibo2_edit_turbo_bf16.safetensors",
+ "forge_preset": "Ming-Image",
+ "forge_preset_models": {
+  "FLUX.3 Image": {
+   "dtype": "Automatic"
+  },
+  "Moss-Image": {
+   "dtype": "Automatic"
+  },
+  "PAN 2": {
+   "dtype": "Automatic"
+  },
+  "MiniMax H3": {
+   "dtype": "Automatic"
+  },
+  "P-H3-Image": {
+   "dtype": "Automatic"
+  },
+  "Ming-Image": {
+   "dtype": "Automatic"
+  }
+ },
+ "forge_additional_modules": [],
+ "forge_unet_storage_dtype": "Automatic"
+}

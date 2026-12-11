@@ -97,6 +97,11 @@ def _installation_root(client: ForgeClient, options: dict) -> str | None:
             continue
         if isinstance(value, list):
             candidates.extend(str(item) for item in value)
+    # A Forge with the preset registry remembers each preset's modules in one
+    # dict, which still names them when none is selected right now.
+    for record in (options.get("forge_preset_models") or {}).values():
+        if isinstance(record, dict) and isinstance(record.get("modules"), list):
+            candidates.extend(str(item) for item in record["modules"])
 
     for raw in candidates:
         normalised = str(raw).replace("\\", "/")
